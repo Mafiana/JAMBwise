@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import * as api from '../lib/api.js'
 import { useAuth } from '../context/AuthContext.jsx'
 import Icon from './Icons.jsx'
+import { blogPath } from '../lib/seo.js'
 
 const when = (d) => (d ? new Date(d).toLocaleDateString('en-NG', { day: 'numeric', month: 'long', year: 'numeric' }) : '')
 
@@ -34,11 +35,11 @@ export default function HomeBlog() {
         <>
           <div className="hb-head">
             <h2>Blog</h2>
-            <Link className="hb-all" to={base}>All posts →</Link>
+            <Link className="hb-all" to="/blog">All posts →</Link>
           </div>
           <div className="hb-grid">
             {posts.map((p) => (
-              <Link key={p.id} className="hb-card" to={`${base}/${p.id}`}>
+              <Link key={p.id} className="hb-card" to={p.public_web === true ? blogPath(p) : `${base}/${p.id}`}>
                 {p.cover ? <img src={p.cover} alt="" loading="lazy" /> : <span className="hb-ph" aria-hidden="true"><Icon name="blog" size={44} /></span>}
                 <span className="hb-body">
                   {p.category && <span className="hb-cat">{p.category}</span>}

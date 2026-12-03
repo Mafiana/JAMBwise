@@ -230,13 +230,20 @@ const writeQ = (uid, subject, rows) => { try { localStorage.setItem(qKey(uid, su
 const sessionUid = async () => (await supabase.auth.getSession())?.data?.session?.user?.id
 
 const QCOLS = 'id, subject, body, options, answer, explanation'
-const missingImageColumn = (error) => /has_image/i.test(error?.message || '') || error?.code === '42703'
+const OPTIONAL_QCOLS = ['has_image', 'topic_id']   // columns added later: still works if their SQL files have not been run yet
 
-/** Selects questions with the picture flag; still works if migrate-question-images.sql has not been run yet. */
+/** Selects questions with the picture flag and topic; drops whichever optional column the database does not have yet. */
 async function selectQuestions(build) {
-  let res = await build(QCOLS + ', has_image')
-  if (res.error && missingImageColumn(res.error)) res = await build(QCOLS)
-  return res
+  let extra = [...OPTIONAL_QCOLS]
+  for (;;) {
+    const res = await build([QCOLS, ...extra].join(', '))
+    if (!res.error || !extra.length) return res
+    const msg = String(res.error.message || '')
+    const missing = extra.filter((c) => msg.includes(c))
+    if (missing.length) extra = extra.filter((c) => !missing.includes(c))
+    else if (res.error.code === '42703') extra = []
+    else return res
+  }
 }
 
 async function fetchQuestions(subject) {
@@ -834,6 +841,83 @@ export async function adminSetBlogPublished(id, publish) {
 export async function adminDeleteBlogPost(id) {
   const { error } = await supabase.rpc('admin_delete_blog_post', { p_id: id })
   if (error) fail(error, featureReady(error) ? 'Could not delete the post.' : BLOG_OFF)
+}
+
+// ── Public blog: no sign-in needed (only posts the admin marked "Show on the public website") ──
+export async function getPublicBlogPosts(limit = 9, offset = 0, category = '') {
+  const { data, error } = await supabase.rpc('public_blog_list', { p_limit: limit, p_offset: offset, p_category: category || null })
+  if (error) fail(error, 'Could not load the blog.')
+  const rows = data || []
+  return { rows, total: rows.length ? Number(rows[0].total) : 0 }
+}
+export async function getPublicBlogPost(id) {
+  const { data, error } = await supabase.rpc('public_blog_post', { p_id: Number(id) })
+  if (error) fail(error, 'Could not load this post.')
+  return (data || [])[0] || null
+}
+/** Admin: show or hide one post on the public website. Quietly does nothing if migrate-blog-public.sql has not been run yet. */
+export async function adminSetBlogPublic(id, isPublic) {
+  const { error } = await supabase.rpc('admin_set_blog_public', { p_id: id, p_public: Boolean(isPublic) })
+  if (error && !/could not find|does not exist|schema cache/i.test(error.message || '')) fail(error, 'Could not change whether the post is public.')
+}
+
+// ── Learn Hub: subjects, topics, notes; and the admin tools that write them ──
+const LEARN_OFF = 'Learn Hub is not switched on yet. Run supabase/migrate-learn-hub.sql in the Supabase SQL Editor, then try again.'
+/** The subjects that have topics: [{ subject, topics, questions }]. */
+export async function getLearnSubjects() {
+  const { data, error } = await supabase.rpc('learn_subjects')
+  if (error) fail(error, featureReady(error) ? 'Could not load Learn Hub.' : LEARN_OFF)
+  return (data || []).map((r) => ({ subject: r.subject, topics: Number(r.topics), questions: Number(r.questions) }))
+}
+/** The topics of one subject in syllabus order: [{ id, section, title, position, summary, questions, has_notes }]. */
+export async function getLearnTopics(subject) {
+  const { data, error } = await supabase.rpc('learn_topics', { p_subject: subject })
+  if (error) fail(error, featureReady(error) ? 'Could not load the topics.' : LEARN_OFF)
+  return (data || []).map((t) => ({ ...t, questions: Number(t.questions) }))
+}
+/** One topic. `notes` is null when the student's plan does not include the subject (locked is true). null when it does not exist. */
+export async function getLearnTopic(id) {
+  const { data, error } = await supabase.rpc('learn_topic', { p_id: Number(id) })
+  if (error) fail(error, featureReady(error) ? 'Could not load this topic.' : LEARN_OFF)
+  const t = (data || [])[0]
+  return t ? { ...t, questions: Number(t.questions), objectives: t.objectives || [], covers: t.covers || [] } : null
+}
+export async function adminLearnTopics(subject) {
+  const { data, error } = await supabase.rpc('admin_topics', { p_subject: subject })
+  if (error) fail(error, featureReady(error) ? 'Could not load the topics.' : LEARN_OFF)
+  return (data || []).map((t) => ({ ...t, questions: Number(t.questions) }))
+}
+export async function adminLearnTopic(id) {
+  const { data, error } = await supabase.rpc('admin_topic', { p_id: Number(id) })
+  if (error) fail(error, featureReady(error) ? 'Could not load this topic.' : LEARN_OFF)
+  return (data || [])[0] || null
+}
+/** Admin: creates (id null) or changes a topic. objectives and covers are arrays of lines. Returns the topic id. */
+export async function adminSaveTopic({ id = null, subject, section = '', title, position = 0, summary = '', objectives = [], covers = [], notes = '', published = true }) {
+  const { data, error } = await supabase.rpc('admin_save_topic', { p_id: id, p_subject: subject, p_section: section, p_title: title, p_position: Number(position) || 0, p_summary: summary, p_objectives: objectives, p_covers: covers, p_notes: notes, p_published: Boolean(published) })
+  if (error) fail(error, featureReady(error) ? 'Could not save the topic.' : LEARN_OFF)
+  return data
+}
+export async function adminSetTopicPublished(id, published) {
+  const { error } = await supabase.rpc('admin_set_topic_published', { p_id: id, p_published: Boolean(published) })
+  if (error) fail(error, featureReady(error) ? 'Could not update the topic.' : LEARN_OFF)
+}
+export async function adminDeleteTopic(id) {
+  const { error } = await supabase.rpc('admin_delete_topic', { p_id: id })
+  if (error) fail(error, featureReady(error) ? 'Could not delete the topic.' : LEARN_OFF)
+}
+/** Admin: questions of a subject to tag. mode 'untagged' or 'all'; topic limits to one topic; q searches the text. Returns { rows, total }. */
+export async function adminLearnQuestions({ subject, mode = 'untagged', topic = null, q = '', limit = 20, offset = 0 }) {
+  const { data, error } = await supabase.rpc('admin_learn_questions', { p_subject: subject, p_mode: mode, p_topic: topic, p_q: q.trim() || null, p_limit: limit, p_offset: offset })
+  if (error) fail(error, featureReady(error) ? 'Could not load the questions.' : LEARN_OFF)
+  const rows = data || []
+  return { rows, total: rows.length ? Number(rows[0].total) : 0 }
+}
+/** Admin: puts the chosen questions in a topic (topic null takes them out of their topic). Returns how many were changed. */
+export async function adminSetQuestionTopics(ids, topic) {
+  const { data, error } = await supabase.rpc('admin_set_question_topics', { p_ids: ids, p_topic: topic })
+  if (error) fail(error, featureReady(error) ? 'Could not move the questions.' : LEARN_OFF)
+  return Number(data || 0)
 }
 
 // ── teacher questions wait for admin review ──

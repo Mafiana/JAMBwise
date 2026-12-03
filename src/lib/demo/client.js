@@ -3,6 +3,7 @@
 // browser's localStorage. It enforces the same access rules as the real database, but it is NOT secure and
 // is never used once .env points at a real Supabase project.
 import { htmlToText } from '../blogHtml.js'
+import learnTopics from '../../../supabase/learn/topics.json'
 import eng from '../../../supabase/questions/eng.json'
 import mat from '../../../supabase/questions/mat.json'
 import phy from '../../../supabase/questions/phy.json'
@@ -83,6 +84,8 @@ function seed() {
     nextAudit: 2,
     institutions: DEFAULT_INSTITUTIONS.map((i) => ({ ...i, id: 'inst-' + i.slug, created_at: daysAgo(60) })),
     notifications: [], nextNotif: 1, staffChat: [], nextChat: 1,
+    topics: learnTopics.map((t, i) => ({ id: i + 1, ...t, notes: '', published: true, updated_at: daysAgo(1) })),   // Learn Hub: the Biology and Mathematics topics
+    qTopics: {},   // question id -> topic id
     blog: [{ id: 1, title: 'Five habits that raise a JAMB score', category: 'Study tips', summary: 'Small, steady habits beat last-minute cramming. Here are five you can start this week.', cover: null, published: true, published_at: daysAgo(2), created_at: daysAgo(2), updated_at: daysAgo(2),
       body: '<h2>1. Practise a little every day</h2><p>Thirty focused minutes a day is worth more than one long weekend session.</p><h2>2. Learn from every mistake</h2><p>After each practice, read the explanation for <b>every</b> question you missed, then redo it a day later.</p><ul><li>Keep a short list of topics that trip you up</li><li>Revisit that list every Sunday</li></ul><blockquote>Consistency is the real shortcut.</blockquote><p>Good luck, and keep going!</p>' }],
     parentCodes: { 'demo-student': { code: DEMO_PARENT.code, expires_at: daysAhead(365), created_at: new Date().toISOString() } }, parentSessions: [], parentLog: [], nextParentLog: 1,
@@ -123,7 +126,7 @@ const err = (message) => ({ data: null, error: { message } })
 
 const allQuestions = () => {
   const e = db.qEdits
-  return questions.filter((x) => !e.deleted.includes(x.id)).map((x) => e.edited[x.id] || x).concat(e.added)
+  return questions.filter((x) => !e.deleted.includes(x.id)).map((x) => e.edited[x.id] || x).concat(e.added).map((x) => ({ ...x, topic_id: (db.qTopics || {})[x.id] ?? null }))
 }
 const tableRows = (name) =>
   name === 'questions' ? allQuestions() : name === 'access_pins' ? db.pins : name === 'audit_log' ? db.audit : name === 'message_replies' ? db.replies : db[name]
@@ -324,6 +327,7 @@ function from(name) {
 
 
 // ── notifications and admin ↔ teacher chat (same rules as supabase/schema.sql) ──
+const topicQuestions = (topicId) => Object.values(db.qTopics || {}).filter((v) => v === topicId).length
 const likesOf = (postId) => (db.blogLikes || []).filter((l) => l.post_id === postId).length
 const likedByMe = (postId) => (db.blogLikes || []).some((l) => l.post_id === postId && l.user_id === me())
 const blogLink = (p, id) => (p.is_teacher ? '/app/admin/blog/' : '/app/blog/') + id
@@ -575,7 +579,7 @@ const rpcs = {
   },
   public_blog_latest() {
     return (db.blog || []).filter((x) => x.published).sort((x, y) => (x.published_at < y.published_at ? 1 : -1)).slice(0, 3)
-      .map((x) => ({ id: x.id, title: x.title, summary: x.summary, cover: x.cover, category: x.category || null, published_at: x.published_at }))
+      .map((x) => ({ id: x.id, title: x.title, summary: x.summary, cover: x.cover, category: x.category || null, published_at: x.published_at, public_web: x.public_web !== false }))
   },
   public_testimonials() {
     return (db.feedback || []).filter((f) => f.featured && f.kind === 'feedback' && String(f.message || '').trim().length >= 20)
@@ -615,6 +619,108 @@ const rpcs = {
     if (!me()) throw new Error('JWT expired')
     return (db.announcements || []).filter((x) => x.audience === 'all' || x.recipients.includes(me())).map(({ recipients, ...r }) => r).sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
   },
+  // ── Learn Hub ──
+  learn_subjects() {
+    if (!me()) throw new Error('JWT expired')
+    const by = {}
+    db.topics.filter((t) => t.published).forEach((t) => { const b = (by[t.subject] = by[t.subject] || { subject: t.subject, topics: 0, questions: 0 }); b.topics += 1; b.questions += topicQuestions(t.id) })
+    return Object.values(by)
+  },
+  learn_topics(a) {
+    if (!me()) throw new Error('JWT expired')
+    return db.topics.filter((t) => t.published && t.subject === a.p_subject).sort((x, y) => x.position - y.position || x.id - y.id)
+      .map((t) => ({ id: t.id, section: t.section, title: t.title, position: t.position, summary: t.summary, questions: topicQuestions(t.id), has_notes: Boolean(t.notes) }))
+  },
+  learn_topic(a) {
+    if (!me()) throw new Error('JWT expired')
+    const t = db.topics.find((x) => x.id === Number(a.p_id) && (x.published || isAdmin()))
+    if (!t) return []
+    const open = hasAccess(t.subject) || isStaff()
+    return [{ id: t.id, subject: t.subject, section: t.section, title: t.title, position: t.position, summary: t.summary, objectives: t.objectives, covers: t.covers, notes: open ? t.notes : null, questions: topicQuestions(t.id), locked: !open, published: t.published }]
+  },
+  admin_topics(a) {
+    adminOnly()
+    return db.topics.filter((t) => t.subject === a.p_subject).sort((x, y) => x.position - y.position || x.id - y.id)
+      .map((t) => ({ id: t.id, section: t.section, title: t.title, position: t.position, summary: t.summary, published: t.published, questions: topicQuestions(t.id), has_notes: Boolean(t.notes), updated_at: t.updated_at }))
+  },
+  admin_topic(a) {
+    adminOnly()
+    const t = db.topics.find((x) => x.id === Number(a.p_id))
+    return t ? [{ ...t }] : []
+  },
+  admin_save_topic(a) {
+    adminOnly()
+    const title = String(a.p_title || '').trim()
+    if (!title || title.length > 160) throw new Error('Write a topic title (up to 160 characters).')
+    if (!Array.isArray(a.p_objectives) || !Array.isArray(a.p_covers)) throw new Error('The lists are not valid.')
+    const notes = String(a.p_notes || '')
+    if (/<\s*(script|iframe|object|embed)/i.test(notes) || /javascript:/i.test(notes)) throw new Error('That content is not allowed.')
+    let t = a.p_id ? db.topics.find((x) => x.id === Number(a.p_id)) : null
+    if (a.p_id && !t) throw new Error('That topic no longer exists.')
+    if (!t && !a.p_subject) throw new Error('Choose a subject.')
+    const subject = t ? t.subject : a.p_subject
+    if (db.topics.some((x) => x.subject === subject && x.title === title && x !== t)) throw new Error('This subject already has a topic with that title.')
+    if (!t) { t = { id: db.topics.reduce((n, x) => Math.max(n, x.id), 0) + 1, subject }; db.topics.push(t) }
+    Object.assign(t, { section: String(a.p_section || '').trim().slice(0, 120), title, position: Number(a.p_position) || 0, summary: String(a.p_summary || '').trim().slice(0, 300), objectives: a.p_objectives, covers: a.p_covers, notes, published: a.p_published !== false, updated_at: new Date().toISOString() })
+    log('topic.save', t.id + ' ' + title.slice(0, 60))
+    return t.id
+  },
+  admin_set_topic_published(a) {
+    adminOnly()
+    const t = db.topics.find((x) => x.id === Number(a.p_id))
+    if (!t) throw new Error('That topic no longer exists.')
+    t.published = Boolean(a.p_published); t.updated_at = new Date().toISOString()
+    log('topic.publish', (t.published ? 'shown #' : 'hidden #') + t.id)
+    return null
+  },
+  admin_delete_topic(a) {
+    adminOnly()
+    db.topics = db.topics.filter((x) => x.id !== Number(a.p_id))
+    Object.keys(db.qTopics).forEach((k) => { if (db.qTopics[k] === Number(a.p_id)) delete db.qTopics[k] })   // the questions stay, untagged
+    log('topic.delete', '#' + a.p_id)
+    return null
+  },
+  admin_learn_questions(a) {
+    adminOnly()
+    const words = String(a.p_q || '').trim().toLowerCase()
+    const all = allQuestions().filter((x) => x.subject === a.p_subject && (a.p_mode !== 'untagged' || !x.topic_id) && (!a.p_topic || x.topic_id === Number(a.p_topic)) && (!words || String(x.body).toLowerCase().includes(words))).sort((x, y) => x.id - y.id)
+    const lim = Math.min(Math.max(Number(a.p_limit) || 20, 1), 100), off = Math.max(Number(a.p_offset) || 0, 0)
+    return all.slice(off, off + lim).map((x) => ({ id: x.id, body: String(x.body).slice(0, 400), topic_id: x.topic_id, topic_title: db.topics.find((t) => t.id === x.topic_id)?.title || null, total: all.length }))
+  },
+  admin_set_question_topics(a) {
+    adminOnly()
+    const ids = a.p_ids || []
+    if (ids.length > 500) throw new Error('Choose up to 500 questions at a time.')
+    const topic = a.p_topic ? db.topics.find((t) => t.id === Number(a.p_topic)) : null
+    if (a.p_topic && !topic) throw new Error('That topic no longer exists.')
+    const byId = Object.fromEntries(allQuestions().map((x) => [x.id, x]))
+    let n = 0
+    ids.forEach((id) => { const q = byId[id]; if (!q || (topic && q.subject !== topic.subject)) return; if (topic) db.qTopics[id] = topic.id; else delete db.qTopics[id]; n += 1 })
+    log('question.topic', n + ' questions -> ' + (topic ? 'topic #' + topic.id : 'no topic'))
+    return n
+  },
+  // ── public blog (no sign-in) ──
+  public_blog_list(a) {
+    const cat = String(a.p_category || '').trim()
+    const all = (db.blog || []).filter((x) => x.published && x.public_web !== false && (!cat || x.category === cat)).sort((x, y) => (x.published_at < y.published_at ? 1 : -1))
+    const lim = Math.min(Math.max(Number(a.p_limit) || 9, 1), 30), off = Math.max(Number(a.p_offset) || 0, 0)
+    return all.slice(off, off + lim).map((x) => ({ id: x.id, title: x.title, summary: x.summary, cover: x.cover, category: x.category || null, published_at: x.published_at, updated_at: x.updated_at, total: all.length }))
+  },
+  public_blog_post(a) {
+    const x = (db.blog || []).find((y) => y.id === Number(a.p_id) && y.published && y.public_web !== false)
+    return x ? [{ id: x.id, title: x.title, summary: x.summary, cover: x.cover, body: x.body, category: x.category || null, published_at: x.published_at, updated_at: x.updated_at }] : []
+  },
+  public_blog_sitemap() {
+    return (db.blog || []).filter((x) => x.published && x.public_web !== false).map((x) => ({ id: x.id, title: x.title, published_at: x.published_at, updated_at: x.updated_at }))
+  },
+  admin_set_blog_public(a) {
+    adminOnly()
+    const row = (db.blog || []).find((y) => y.id === Number(a.p_id))
+    if (!row) throw new Error('That post no longer exists.')
+    row.public_web = Boolean(a.p_public)
+    log('blog.public', (row.public_web ? 'public #' : 'members only #') + row.id)
+    return null
+  },
   // ── blog ──
   blog_list(a) {
     if (!me()) throw new Error('JWT expired')
@@ -645,11 +751,11 @@ const rpcs = {
   blog_get(a) {
     if (!me()) throw new Error('JWT expired')
     const x = (db.blog || []).find((y) => y.id === Number(a.p_id) && (y.published || isAdmin()))
-    return x ? [{ ...x, category: x.category || null, likes: likesOf(x.id), liked: likedByMe(x.id) }] : []
+    return x ? [{ ...x, category: x.category || null, likes: likesOf(x.id), liked: likedByMe(x.id), public_web: x.public_web !== false }] : []
   },
   admin_blog_posts() {
     adminOnly()
-    return (db.blog || []).map((x) => ({ id: x.id, title: x.title, summary: x.summary, category: x.category || null, likes: likesOf(x.id), published: x.published, has_cover: Boolean(x.cover), created_at: x.created_at, updated_at: x.updated_at, published_at: x.published_at })).sort((x, y) => (x.created_at < y.created_at ? 1 : -1))
+    return (db.blog || []).map((x) => ({ id: x.id, title: x.title, summary: x.summary, category: x.category || null, likes: likesOf(x.id), public_web: x.public_web !== false, published: x.published, has_cover: Boolean(x.cover), created_at: x.created_at, updated_at: x.updated_at, published_at: x.published_at })).sort((x, y) => (x.created_at < y.created_at ? 1 : -1))
   },
   admin_blog_post(a) {
     adminOnly()

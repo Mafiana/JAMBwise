@@ -42,7 +42,7 @@ function Manage() {
               <tr key={p.id}>
                 <td style={{ minWidth: 220, overflowWrap: 'anywhere' }}><b>{p.title}</b>{p.summary && <><br /><span className="sm">{p.summary.length > 110 ? p.summary.slice(0, 110) + '…' : p.summary}</span></>}</td>
                 <td>{p.category || <span className="sm">–</span>}</td>
-                <td>{p.published ? <span className="tag">Published</span> : <span className="tag muted">Draft</span>}</td>
+                <td>{p.published ? <span className="tag">Published</span> : <span className="tag muted">Draft</span>}{p.published && p.public_web !== undefined && (p.public_web ? <span className="tag" title="Anyone can read it and Google can find it"> Public</span> : <span className="tag muted" title="Only signed-in students and teachers"> Members only</span>)}</td>
                 <td>{p.likes}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(p.updated_at)}</td>
                 <td>

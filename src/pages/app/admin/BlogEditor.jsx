@@ -18,6 +18,7 @@ function Form({ post }) {
   const [cover, setCover] = useState(post?.cover || null)
   const [category, setCategory] = useState(post?.category || '')
   const [notify, setNotify] = useState(false)
+  const [isPublic, setIsPublic] = useState(post ? post.public_web !== false : true)
   const [known, setKnown] = useState([])
   const [preview, setPreview] = useState(false)
   const [dirty, setDirty] = useState(false)
@@ -46,7 +47,8 @@ function Form({ post }) {
     if (isEmptyPost(clean)) return setError('Write the post.')
     if (clean.length > BLOG_MAX_CHARS) return setError('This post is too large. Remove or shrink some pictures.')
     return run(async () => {
-      await api.adminSaveBlogPost({ id: post?.id ?? null, title: title.trim(), summary: summary.trim() || makeSummary(clean), cover, body: clean, publish, category, notify: live && publish && notify })
+      const savedId = await api.adminSaveBlogPost({ id: post?.id ?? null, title: title.trim(), summary: summary.trim() || makeSummary(clean), cover, body: clean, publish, category, notify: live && publish && notify })
+      await api.adminSetBlogPublic(savedId, isPublic)
       setDirty(false)
       nav('/app/admin/blog')
     }, publish ? (live ? 'Post updated' : 'Post published') : 'Draft saved')
@@ -67,6 +69,7 @@ function Form({ post }) {
         <label htmlFor="bl-c">Category <span className="sm">(optional; students can filter by it, for example Study tips or News)</span></label>
         <input id="bl-c" list="bl-cats" value={category} maxLength={40} placeholder="Choose one or type a new one" onChange={(e) => { setCategory(e.target.value); setDirty(true) }} />
         <datalist id="bl-cats">{known.map((c) => <option key={c} value={c} />)}</datalist>
+        <label className="check" style={{ margin: '4px 0 10px' }}><input type="checkbox" checked={isPublic} onChange={(e) => { setIsPublic(e.target.checked); setDirty(true) }} /> Show on the public website: anyone can read it without signing in, and Google can find it</label>
         <label>Cover picture <span className="sm">(optional)</span></label>
         <div className="bl-cover">
           {cover ? <img src={cover} alt="Cover preview" /> : <span className="bl-cover-none sm">No cover picture</span>}
